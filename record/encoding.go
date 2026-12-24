@@ -22,6 +22,61 @@ const WirePrefix = "planx-record/"
 const wireHeader = WirePrefix + "1\n"
 const localLayout = "2006-01-02T15:04:05.999999999"
 
+// ParseTimeExact follows time.Parse but rejects fractional seconds longer than
+// nine digits. Go silently truncates these even when the layout omits fractions.
+func ParseTimeExact(layout, text string) (time.Time, error) {
+	t, err := time.Parse(layout, text)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for i := 0; i+10 < len(text); i++ {
+		if text[i] != '.' && text[i] != ',' {
+			continue
+		}
+		// A custom layout may contain a literal dot before a compact date,
+		// or a fixed-width fraction immediately followed by a numeric day.
+		tenth := i + 10
+		n := i + 1
+		for n < tenth && text[n] >= '0' && text[n] <= '9' {
+			n++
+		}
+		if n != tenth {
+			continue
+		}
+		if layout == time.RFC3339Nano || layout == localLayout {
+			if text[tenth] < '0' || text[tenth] > '9' {
+				continue
+			}
+		} else {
+			// Only a fraction accepts both separators. If changing the
+			// tenth byte affects the result, it belongs to the next field.
+			// Go can discard even a non-digit in an overlong fixed fraction.
+			probe := []byte(text)
+			probe[i] = ','
+			if text[i] == ',' {
+				probe[i] = '.'
+			}
+			// Do not turn space-padded day fields into zero-padded ones.
+			switch c := text[tenth]; {
+			case c == '0':
+				probe[tenth] = '1'
+			case c >= '1' && c <= '9':
+				probe[tenth] = '0'
+			case c == 'x':
+				probe[tenth] = 'y'
+			default:
+				probe[tenth] = 'x'
+			}
+			changed, err := time.Parse(layout, string(probe))
+			if err != nil || !changed.Equal(t) {
+				continue
+			}
+		}
+		return time.Time{}, fmt.Errorf("time precision exceeds nanoseconds")
+	}
+	return t, nil
+}
+
 type wireValue struct {
 	Kind    Kind            `json:"kind"`
 	Present bool            `json:"present"`
@@ -210,7 +265,7 @@ func decodeData(kind Kind, data []byte) (any, error) {
 		}
 		return DateTimeValue{DateValue: d, Hour: t.Hour(), Minute: t.Minute(), Second: t.Second(), Nanosecond: t.Nanosecond()}, nil
 	case Timestamp:
-		t, err := time.Parse(time.RFC3339Nano, text)
+		t, err := ParseTimeExact(time.RFC3339Nano, text)
 		return t.UTC(), err
 	case List:
 		var v []Value

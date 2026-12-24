@@ -176,6 +176,38 @@ func TestTemporalPrecisionJSONAndCodec(t *testing.T) {
 	}
 }
 
+func TestDecodeTimePrecision(t *testing.T) {
+	wire, err := Encode(temporalBatch(Timestamp, nil, 123456789))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(text string) (Batch, error) {
+		return Decode(bytes.Replace(wire, []byte("2024-02-29T12:34:56.123456789Z"), []byte(text), 1))
+	}
+	for _, text := range []string{
+		"2024-02-29T12:34:56.0000000001Z",
+		"2024-02-29T20:34:56,1234567891+08:00",
+		"2024-02-29T12:34:56.1234567890Z",
+	} {
+		if _, err := decode(text); err == nil {
+			t.Errorf("decoder accepted more than nine fractional digits in %q", text)
+		}
+	}
+	for _, text := range []string{"2024-02-29T20:34:56.123456789+08:00", "2024-02-29T07:34:56,123456789-05:00"} {
+		got, err := decode(text)
+		if err != nil || got.Records[0]["time"].Data != time.Date(2024, 2, 29, 12, 34, 56, 123456789, time.UTC) {
+			t.Errorf("timestamp did not retain its UTC instant for %q: %v", text, err)
+		}
+	}
+	civil, err := Encode(temporalBatch(DateTime, nil, 123456789))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode(bytes.Replace(civil, []byte(".123456789"), []byte(".1234567891"), 1)); err == nil {
+		t.Fatal("decoder accepted an inexact civil time")
+	}
+}
+
 func TestTemporalPrecisionCloneAndAppend(t *testing.T) {
 	p := temporalPrecision(6)
 	schema := Schema{Fields: []Field{
@@ -278,5 +310,22 @@ func TestTemporalPrecisionNestedCodecAndEquality(t *testing.T) {
 			t.Fatal("append ignored a nested known/unknown difference")
 		}
 		field.TimePrecision = original
+	}
+}
+
+func TestParseTimeExactFixedFraction(t *testing.T) {
+	for _, day := range []string{"_2", "__2"} {
+		layout := "2006-01T15:04:05.000000000" + day
+		for _, d := range []int{1, 8, 18, 60, 261} {
+			want := time.Date(2026, 1, d, 12, 34, 56, 123456789, time.UTC)
+			if got, err := ParseTimeExact(layout, want.Format(layout)); err != nil || !got.Equal(want) {
+				t.Errorf("valid adjacent day (%s): want %v, got %v, %v", day, want, got, err)
+			}
+		}
+	}
+	for _, suffix := range []string{"0", "x"} {
+		if _, err := ParseTimeExact("15:04:05.0000000000", "12:34:56.123456789"+suffix); err == nil {
+			t.Errorf("fixed fraction silently consumed %q", suffix)
+		}
 	}
 }
